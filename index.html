@@ -298,13 +298,8 @@ src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     });
 
     async function initApp() {
-        // Сразу показываем кэш, если он есть, чтобы не ждать сеть
-        if (ads.length > 0) {
-            renderAds();
-        }
-
         const timer = setTimeout(() => {
-            if (!isLoaded && ads.length === 0) {
+            if (!isLoaded) {
                 document.getElementById('grid').innerHTML = '<p style="padding:20px; text-align:center;">Ошибка подключения к базе. Проверьте настройки RLS в Supabase.</p>';
             }
         }, 8000);
@@ -313,36 +308,17 @@ src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
         clearTimeout(timer);
         
         isLoaded = true;
-        await updateMyFavs(false);
         renderAds();
+        updateMyFavs();
     }
 
     async function loadData() {
         try {
-            let allAds = [];
-            const pageSize = 500;
-            let from = 0;
-
-            while (true) {
-                const { data, error } = await sb
-                    .from('ads')
-                    .select('*')
-                    .order('id', { ascending: false })
-                    .range(from, from + pageSize - 1);
-
-                if (error) throw error;
-                if (!data || data.length === 0) break;
-
-                allAds = allAds.concat(data);
-                if (data.length < pageSize) break;
-                from += pageSize;
-            }
-
-            ads = allAds;
-            try {
-                localStorage.setItem('cached_ads', JSON.stringify(allAds));
-            } catch (storageErr) {
-                console.warn("Кэш в localStorage не сохранён (превышен лимит памяти):", storageErr);
+            const { data, error } = await sb.from('ads').select('*').order('id', { ascending: false });
+            if (error) throw error;
+            if (data) {
+                ads = data;
+                localStorage.setItem('cached_ads', JSON.stringify(data));
             }
         } catch (err) {
             console.error("Ошибка загрузки данных из Supabase:", err);
@@ -384,7 +360,7 @@ function renderAds() {
                 <img src="${ad.images ? ad.images.split('|')[0] : ''}" loading="lazy">
                     <span style="font-style: normal; font-weight: 600; color: #444444;">${ad.title}</span><br><span style="font-weight: 800; font-size: 1.1em;">${ad.price} грн</span>
             </div>
-            <button onclick="toggleFavorite('${ad.id}')" style="margin-top:5px; width:100%; border:none; background:#eee; color: ${myFavs.includes(String(ad.id)) ? 'red' : 'gray'}">♥</button>
+            <button onclick="toggleFavorite('${ad.id}')" style="margin-top:5px; width:100%; border:none; background:#eee; color: ${myFavs.includes(Number(ad.id)) ? 'red' : 'gray'}">♥</button>
             ${isMyMode ? <button onclick="deleteAd('${ad.id}')" style="margin-top:5px; width:100%; border:none; background:#ffeded; color:red;">Удалить</button> : ''}
         </div>).join('');
 }
@@ -392,10 +368,7 @@ function renderAds() {
     function resetApp() { 
         isMyMode = false; 
         activeCat = ''; 
-        const searchEl = document.getElementById('searchInput');
-        const cityEl = document.getElementById('cityFilter');
-        if (searchEl) searchEl.value = ''; 
-        if (cityEl) cityEl.value = '';
+        document.getElementById('searchInput').value = ''; 
         renderAds(); 
     }
 
@@ -410,8 +383,7 @@ function renderAds() {
         const { error } = await sb.from('ads').delete().eq('id', adId);
         if (error) {
             alert("Не удалось удалить объявление. Проверьте права.");
-        } else {
-            ads = ads.filter(a => a.id != adId);
+        } else {ads = ads.filter(a => a.id != adId);
             renderAds();
         }
     }
@@ -430,12 +402,12 @@ function renderAds() {
     }
 
 
-    async function updateMyFavs(shouldRender = true) {
+    async function updateMyFavs() {
         const name = localStorage.getItem('myChatName');
         if (name) {
             const { data } = await sb.from('favorites').select('ad_id').eq('user_name', name);
-            myFavs = data?.map(f => String(f.ad_id)) || [];
-            if (shouldRender) renderAds();
+            myFavs = data?.map(f => f.ad_id) || [];
+            renderAds();
         }
     }
 
@@ -443,9 +415,8 @@ function renderAds() {
         let name = localStorage.getItem('myChatName') || prompt("Введите ваше имя для работы с избранным:");
         if (!name) return; 
         localStorage.setItem('myChatName', name);
-        const idStr = String(adId);
         const idNum = Number(adId);
-        const isFav = myFavs.includes(idStr);
+        const isFav = myFavs.includes(idNum);
         
         if (isFav) {
             const { data } = await sb.from('favorites').select('id').eq('ad_id', idNum).eq('user_name', name);
@@ -468,61 +439,40 @@ function renderAds() {
         }
     }
 
-    async function compressImageToDataUrl(file, maxWidth = 900, quality = 0.72) {
-        return new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = (ev) => {
-                const img = new Image();
-                img.onload = () => {
-                    const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-                    const canvas = document.createElement('canvas');
-                    canvas.width = Math.round(img.width * scale);
-                    canvas.height = Math.round(img.height * scale);
-
-                    const ctx = canvas.getContext('2d');
-                    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-                    resolve(canvas.toDataURL('image/jpeg', quality));
-                };
-                img.onerror = reject;
-                img.src = ev.target.result;
-            };
-            reader.onerror = reject;
-            reader.readAsDataURL(file);
-        });
-    }
-
     async function saveAd() {
         const btn = document.getElementById('saveBtn'); 
         btn.disabled = true;
-
-        try {const phone = document.getElementById('phone').value.trim();
-            if (phone) localStorage.setItem('myPhone', phone);
-            
-            const files = Array.from(document.getElementById('photoInput').files || []);
-            const imgs = [];
-            
-            for (const f of files) {
-                const compressed = await compressImageToDataUrl(f, 900, 0.72);
-                imgs.push(compressed);
-            }
-            
-            const adData = { 
-                title: document.getElementById('title').value.trim(), 
-                phone: phone, 
-                price: document.getElementById('price').value, 
-                desc: document.getElementById('desc').value.trim(), 
-                category: document.getElementById('category').value, 
-                images: imgs.join('|'), 
-                breed: document.getElementById('breed').value.trim(), 
-                city: document.getElementById('city').value.trim() 
-            };
-            
-            const { error } = await sb.from('ads').insert([adData]);
-            if (error) { 
-                alert("Ошибка сохранения объявления. Проверьте структуру полей и RLS."); 
-                return;
-            }
-
+        const phone = document.getElementById('phone').value;
+        localStorage.setItem('myPhone', phone);
+        
+        const files = document.getElementById('photoInput').files;
+        let imgs = [];
+        
+        for (let f of files) {
+            let b64 = await new Promise(r => { 
+                let reader = new FileReader(); 
+                reader.onload = () => r(reader.result); 
+                reader.readAsDataURL(f); 
+            });
+            imgs.push(b64);
+        }
+        
+        const adData = { 
+            title: document.getElementById('title').value, 
+            phone: phone, 
+            price: document.getElementById('price').value, 
+            desc: document.getElementById('desc').value, 
+            category: document.getElementById('category').value, 
+            images: imgs.join('|'), 
+            breed: document.getElementById('breed').value, 
+            city: document.getElementById('city').value 
+        };
+        
+        const { error } = await sb.from('ads').insert([adData]);
+        if (error) { 
+            alert("Ошибка сохранения объявления. Проверьте структуру полей и RLS."); 
+            btn.disabled = false; 
+        } else { 
             alert("Успешно опубликовано!"); 
             hideModal('form'); 
             
@@ -537,11 +487,6 @@ function renderAds() {
             
             await loadData(); 
             renderAds(); 
-        } catch (err) {
-            console.error("Ошибка при обработке/сохранении объявления:", err);
-            alert("Не удалось обработать или сохранить объявление.");
-        } finally {
-            btn.disabled = false;
         }
     }
 
@@ -577,7 +522,8 @@ function renderAds() {
         if (s.length > 0) { 
             s[slideIdx].classList.remove('active'); 
             slideIdx = (slideIdx + n + s.length) % s.length; 
-            s[slideIdx].classList.add('active');}
+            s[slideIdx].classList.add('active'); 
+        }
     }
 
     
@@ -643,8 +589,7 @@ async function openChat(id) {
     openChat(activeAdId);
     }
 
-    async function showMyChats() {
-    showModal('myChatsModal');
+    async function showMyChats() {showModal('myChatsModal');
     let name = localStorage.getItem('myChatName');
     if (!name) {
         document.getElementById('chatsList').innerHTML = '<div style="padding:10px; color:gray;">У вас нет активных диалогов</div>';
